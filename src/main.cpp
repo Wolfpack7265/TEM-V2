@@ -12,6 +12,8 @@
 
 float baro_pressure, manifold_abs_pressure, fuelLevel, boost;
 
+const char* batchPid = "010B332F"; // Batch PID for manifold absolute pressure (010B), baro pressure (0133) and fuel level (012F)
+
 int max_main_value = 12;
 int min_main_value = -10;
 int segments = 15;
@@ -126,26 +128,34 @@ void parseResponse(const char* pid) {
     receivedData.replace("\n", "");
     receivedData.replace(">", "");
 
-    int pidPos = receivedData.indexOf("41"); 
-    if (pidPos == -1) {
-        receivedData = ""; 
+    int hdrPos = receivedData.indexOf("41");
+    if (hdrPos == -1) {
+        receivedData = "";
         return;
     }
 
-    String hexData = receivedData.substring(pidPos + 4, pidPos + 6);
-    int rawValue = (int)strtol(hexData.c_str(), NULL, 16);
+    String payload = receivedData.substring(hdrPos + 2);
 
-    if (strcmp(pid, "010B") == 0) {
-        manifold_abs_pressure = (float)rawValue; 
-    } 
-    else if (strcmp(pid, "012F") == 0) {
-        fuelLevel = (float)rawValue * (100.0 / 255.0);
-    }
-    else if (strcmp(pid, "0133") == 0) {
-        baro_pressure = (float)rawValue;
+    int pos0B = payload.indexOf("0B");
+    if (pos0B != -1 && pos0B + 4 <= (int)payload.length()) {
+        manifold_abs_pressure = (float)strtol(payload.substring(pos0B + 2, pos0B + 4).c_str(), NULL, 16);
+        map_ready = true;
     }
 
-    lastValidDataTime = millis(); 
+    int pos33 = payload.indexOf("33");
+    if (pos33 != -1 && pos33 + 4 <= (int)payload.length()) {
+        baro_pressure = (float)strtol(payload.substring(pos33 + 2, pos33 + 4).c_str(), NULL, 16);
+        baro_ready = true;
+    }
+
+    int pos2F = payload.indexOf("2F");
+    if (pos2F != -1 && pos2F + 4 <= (int)payload.length()) {
+        fuelLevel = (float)strtol(payload.substring(pos2F + 2, pos2F + 4).c_str(), NULL, 16) * (100.0 / 255.0);
+        last_secondary_arc = (int)fuelLevel;
+        snprintf(last_fuel_text, sizeof(last_fuel_text), "%d%%", (int)fuelLevel);
+    }
+
+    lastValidDataTime = millis();
     receivedData = "";
 }
 
@@ -198,25 +208,6 @@ static int32_t arc_to_pos_seg(int32_t arc_val) {
 }
 
 
-/*
-static void animate_arc(lv_obj_t * arc_obj, int32_t target_value, uint32_t duration) {
-    if (!arc_obj) return;
-    int32_t current_value = lv_arc_get_value(arc_obj);
-    if (current_value == target_value) return; // Skip if values match
-
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, arc_obj);
-    lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)lv_arc_set_value);
-    lv_anim_set_values(&a, current_value, target_value);
-    lv_anim_set_time(&a, duration); // e.g., 100ms
-    lv_anim_set_path_cb(&a, lv_anim_path_linear); // Linear or ease-out for quick updates
-    lv_anim_start(&a);
-}
-
-*/
-
-
 // Track last applied UI state for secondary gauge & label
 static int32_t applied_secondary_arc = -1;
 static uint32_t applied_secondary_color = 0xFFFFFFFF;
@@ -242,12 +233,13 @@ void handleOBDStateMachine() {
         currentState = SENDING;
         currentPIDIndex = 0;
         receivedData = "";
-        lastValidDataTime = millis(); 
+        lastValidDataTime = millis();
         return;
     }
+
     switch (currentState) {
         case SENDING:
-            sendOBDCommand(pids[currentPIDIndex]);
+            sendOBDCommand(batchPid);
             lastActionTime = millis();
             currentState = WAITING;
             break;
@@ -258,18 +250,15 @@ void handleOBDStateMachine() {
             }
             break;
 
-        case PARSING:
-            parseResponse(pids[currentPIDIndex]);
-
-            if (strcmp(pids[currentPIDIndex], "010B") == 0) map_ready = true;
-            if (strcmp(pids[currentPIDIndex], "0133") == 0) baro_ready = true;
+        case PARSING: {
+            parseResponse(batchPid);
 
             int neg_arc = 0;
             int pos_arc = 0;
 
             if (map_ready && baro_ready) {
                 float boost = calculateBoost(manifold_abs_pressure, baro_pressure);
-                
+
                 if (boost < 0) {
                     float vacuum_val = abs(constrain(boost, -10.0, 0.0));
                     float segment_index = ((10.0 - vacuum_val) / 10.0) * 3.0;
@@ -284,11 +273,6 @@ void handleOBDStateMachine() {
                 }
             }
 
-            if (strcmp(pids[currentPIDIndex], "012F") == 0) {
-                last_secondary_arc = (int)fuelLevel;
-                snprintf(last_fuel_text, sizeof(last_fuel_text), "%d%%", (int)fuelLevel);
-            }
-
             UIUpdateData* data = new UIUpdateData(neg_arc, pos_arc, last_main_color, last_secondary_arc, last_fuel_text, center_text);
 
             lv_async_call([](void* arg) {
@@ -297,38 +281,39 @@ void handleOBDStateMachine() {
                     lv_arc_set_value(ui_Main_Gauge_Negative, d->neg_arc);
                     lv_obj_invalidate(ui_Main_Gauge_Negative);
                 }
-                
+
                 if (ui_Main_Gauge) {
                     lv_obj_set_style_arc_color(ui_Main_Gauge, d->color, LV_PART_INDICATOR | LV_STATE_DEFAULT);
                     lv_arc_set_value(ui_Main_Gauge, d->pos_arc);
                     lv_obj_invalidate(ui_Main_Gauge);
                 }
-                if (ui_Secondary_Gauge && d->secondary_arc != applied_secondary_arc) {
-                applied_secondary_arc = d->secondary_arc;
 
-                lv_color_t next_color = get_secondary_gauge_color(d->secondary_arc);
-                if (next_color.full != applied_secondary_color) {
-                    applied_secondary_color = next_color.full;
-                    lv_obj_set_style_arc_color(ui_Secondary_Gauge, next_color, LV_PART_INDICATOR | LV_STATE_DEFAULT);
-                }
+                if (ui_Secondary_Gauge && d->secondary_arc != applied_secondary_arc) {
+                    applied_secondary_arc = d->secondary_arc;
+
+                    lv_color_t next_color = get_secondary_gauge_color(d->secondary_arc);
+                    if (next_color.full != applied_secondary_color) {
+                        applied_secondary_color = next_color.full;
+                        lv_obj_set_style_arc_color(ui_Secondary_Gauge, next_color, LV_PART_INDICATOR | LV_STATE_DEFAULT);
+                    }
 
                     lv_arc_set_value(ui_Secondary_Gauge, d->secondary_arc);
                     lv_obj_invalidate(ui_Secondary_Gauge);
                 }
+
                 if (ui_Secondary_Label) {
                     lv_label_set_text(ui_Secondary_Label, d->fuel_text);
                     lv_obj_invalidate(ui_Secondary_Label);
                 }
-                
-                delete d; 
+
+                delete d;
             }, data);
 
-            currentPIDIndex = (currentPIDIndex + 1) % 3;
             currentState = SENDING;
             break;
+        }
     }
 }
-
 void setup_gauge_styles() {
     lv_style_init(&style_grey);
     lv_style_set_arc_color(&style_grey, lv_color_hex(0xD9D9D9));
