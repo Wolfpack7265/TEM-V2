@@ -117,42 +117,58 @@ bool initializeELM327() {
 
 unsigned long lastValidDataTime = 0;
 
-void parseResponse(const char* pid) {
-    if (receivedData.length() < 6) {
-        receivedData = "";
-        return;
+static bool isHexPair(const String& s, int idx) {
+    if (idx < 0 || idx + 1 >= (int)s.length()) return false;
+    for (int k = 0; k < 2; k++) {
+        char c = s.charAt(idx + k);
+        bool ok = (c >= '0' && c <= '9') ||
+                  (c >= 'A' && c <= 'F') ||
+                  (c >= 'a' && c <= 'f');
+        if (!ok) return false;
     }
+    return true;
+}
+
+static int readHexByte(const String& s, int idx) {
+    char buf[3] = { s.charAt(idx), s.charAt(idx + 1), '\0' };
+    return (int)strtol(buf, NULL, 16);
+}
+
+void parseResponse(const char* pid) {
+    (void)pid;
 
     receivedData.replace(" ", "");
     receivedData.replace("\r", "");
     receivedData.replace("\n", "");
     receivedData.replace(">", "");
 
-    int hdrPos = receivedData.indexOf("41");
-    if (hdrPos == -1) {
-        receivedData = "";
-        return;
-    }
+    int len = (int)receivedData.length();
+    for (int i = 0; i + 1 < len; i += 2) {
+        if (!isHexPair(receivedData, i)) continue;
 
-    String payload = receivedData.substring(hdrPos + 2);
+        if (readHexByte(receivedData, i) == 0x41) {
+            if (i + 3 >= len || !isHexPair(receivedData, i + 2)) break;
+            int respPid = readHexByte(receivedData, i + 2);
 
-    int pos0B = payload.indexOf("0B");
-    if (pos0B != -1 && pos0B + 4 <= (int)payload.length()) {
-        manifold_abs_pressure = (float)strtol(payload.substring(pos0B + 2, pos0B + 4).c_str(), NULL, 16);
-        map_ready = true;
-    }
+            if (i + 5 < len && isHexPair(receivedData, i + 4)) {
+                int val = readHexByte(receivedData, i + 4);
 
-    int pos33 = payload.indexOf("33");
-    if (pos33 != -1 && pos33 + 4 <= (int)payload.length()) {
-        baro_pressure = (float)strtol(payload.substring(pos33 + 2, pos33 + 4).c_str(), NULL, 16);
-        baro_ready = true;
-    }
+                if (respPid == 0x0B) {
+                    manifold_abs_pressure = (float)val;
+                    map_ready = true;
+                } else if (respPid == 0x33) {
+                    baro_pressure = (float)val;
+                    baro_ready = true;
+                } else if (respPid == 0x2F) {
+                    fuelLevel = (float)val * (100.0f / 255.0f);
+                    last_secondary_arc = (int)roundf(fuelLevel);
+                    snprintf(last_fuel_text, sizeof(last_fuel_text), "%d%%", last_secondary_arc);
+                }
 
-    int pos2F = payload.indexOf("2F");
-    if (pos2F != -1 && pos2F + 4 <= (int)payload.length()) {
-        fuelLevel = (float)strtol(payload.substring(pos2F + 2, pos2F + 4).c_str(), NULL, 16) * (100.0 / 255.0);
-        last_secondary_arc = (int)fuelLevel;
-        snprintf(last_fuel_text, sizeof(last_fuel_text), "%d%%", (int)fuelLevel);
+                // Jump past mode (41), PID, and 1 data byte (3 bytes = 6 hex chars)
+                i += 4; // loop increment adds +2 -> total +6 chars
+            }
+        }
     }
 
     lastValidDataTime = millis();
