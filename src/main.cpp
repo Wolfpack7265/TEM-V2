@@ -117,57 +117,59 @@ bool initializeELM327() {
 
 unsigned long lastValidDataTime = 0;
 
-static bool isHexPair(const String& s, int idx) {
-    if (idx < 0 || idx + 1 >= (int)s.length()) return false;
-    for (int k = 0; k < 2; k++) {
-        char c = s.charAt(idx + k);
-        bool ok = (c >= '0' && c <= '9') ||
-                  (c >= 'A' && c <= 'F') ||
-                  (c >= 'a' && c <= 'f');
-        if (!ok) return false;
-    }
-    return true;
-}
-
-static int readHexByte(const String& s, int idx) {
+static int hexPairVal(const String& s, int idx) {
+    if (idx < 0 || idx + 1 >= (int)s.length()) return -1;
     char buf[3] = { s.charAt(idx), s.charAt(idx + 1), '\0' };
-    return (int)strtol(buf, NULL, 16);
+    char* endPtr = nullptr;
+    long v = strtol(buf, &endPtr, 16);
+    if (endPtr != buf + 2 || v < 0 || v > 255) return -1;
+    return (int)v;
 }
 
 void parseResponse(const char* pid) {
     (void)pid;
+
+    Serial.print("[OBD RX RAW] "); // for debugging
+    Serial.println(receivedData);
 
     receivedData.replace(" ", "");
     receivedData.replace("\r", "");
     receivedData.replace("\n", "");
     receivedData.replace(">", "");
 
-    int len = (int)receivedData.length();
-    for (int i = 0; i + 1 < len; i += 2) {
-        if (!isHexPair(receivedData, i)) continue;
+    int pos = receivedData.indexOf("41");
+    if (pos == -1) {
+        Serial.printf("[PARSE MISS] raw=%s\n", receivedData.c_str());
+        receivedData = "";
+        return;
+    }
 
-        if (readHexByte(receivedData, i) == 0x41) {
-            if (i + 3 >= len || !isHexPair(receivedData, i + 2)) break;
-            int respPid = readHexByte(receivedData, i + 2);
+    // Start right after "41" and read (PID, VALUE) byte pairs (4 hex chars each)
+    for (int i = pos + 2; i + 3 < (int)receivedData.length(); ) {
+        int respPid = hexPairVal(receivedData, i);
+        int val     = hexPairVal(receivedData, i + 2);
 
-            if (i + 5 < len && isHexPair(receivedData, i + 4)) {
-                int val = readHexByte(receivedData, i + 4);
+        if (respPid < 0 || val < 0) {
+            i += 2;
+            continue;
+        }
 
-                if (respPid == 0x0B) {
-                    manifold_abs_pressure = (float)val;
-                    map_ready = true;
-                } else if (respPid == 0x33) {
-                    baro_pressure = (float)val;
-                    baro_ready = true;
-                } else if (respPid == 0x2F) {
-                    fuelLevel = (float)val * (100.0f / 255.0f);
-                    last_secondary_arc = (int)roundf(fuelLevel);
-                    snprintf(last_fuel_text, sizeof(last_fuel_text), "%d%%", last_secondary_arc);
-                }
-
-                // Jump past mode (41), PID, and 1 data byte (3 bytes = 6 hex chars)
-                i += 4; // loop increment adds +2 -> total +6 chars
-            }
+        if (respPid == 0x0B) {
+            manifold_abs_pressure = (float)val;
+            map_ready = true;
+            i += 4;
+        } else if (respPid == 0x33) {
+            baro_pressure = (float)val;
+            baro_ready = true;
+            i += 4;
+        } else if (respPid == 0x2F) {
+            fuelLevel = (float)val * (100.0f / 255.0f);
+            last_secondary_arc = (int)roundf(fuelLevel);
+            snprintf(last_fuel_text, sizeof(last_fuel_text), "%d%%", last_secondary_arc);
+            i += 4;
+        } else {
+            // Unknown byte/PID: advance by 1 byte (2 hex chars) to resync
+            i += 2;
         }
     }
 
