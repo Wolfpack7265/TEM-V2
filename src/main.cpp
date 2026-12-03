@@ -230,12 +230,15 @@ static uint32_t applied_secondary_color = 0xFFFFFFFF;
 static char applied_fuel_text[8] = "";
 
 // Placeholders for secondary gauge color thresholds
-#define FUEL_COLOR_WHITE  lv_color_hex(0xD9D9D9) // Placeholder: > 25%
-#define FUEL_COLOR_YELLOW lv_color_hex(0xFFAE00) // Placeholder: 16% to 25%
-#define FUEL_COLOR_RED    lv_color_hex(0xFF0000) // Placeholder: <= 15%
+#define FUEL_COLOR_WHITE    lv_color_hex(0xD9D9D9) //  > 25% && < 100%
+#define FUEL_COLOR_YELLOW   lv_color_hex(0xFFAE00) //  16% to 25%
+#define FUEL_COLOR_RED      lv_color_hex(0xFF0000) //  <= 15%
+#define FUEL_COLOR_GREEN    lv_color_hex(0x05A501) // fuel = 100%
 
 static lv_color_t get_secondary_gauge_color(int fuel_pct) {
-    if (fuel_pct > 25) {
+    if (fuel_pct == 100){
+        return FUEL_COLOR_GREEN;
+    } else if (fuel_pct > 25 && fuel_pct < 100) {
         return FUEL_COLOR_WHITE;
     } else if (fuel_pct > 15) {
         return FUEL_COLOR_YELLOW;
@@ -354,6 +357,8 @@ void start_gauge_sweep() {
         lv_arc_set_value(ui_Main_Gauge_Negative, neg_seg_to_arc(0));
         lv_arc_set_value(ui_Main_Gauge, pos_seg_to_arc(0));
         lv_obj_invalidate(ui_Main_Gauge);
+        lv_obj_invalidate(ui_Main_Gauge_Negative);
+        lv_obj_invalidate(ui_Center_Label);
         lv_obj_invalidate(ui_Main_Gauge_Negative);
         lv_timer_handler();
 
