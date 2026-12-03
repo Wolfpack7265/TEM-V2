@@ -43,7 +43,7 @@ TRGBSuppport trgb;
 #define PROTOCOL_NAME "ISO 15765-4"
 
 // ===== BLE UUIDs =====
-#define SERVICE_UUID          "0000fff0-0000-1000-8000-00805f9b34fb"
+#define SERVICE_UUID           "0000fff0-0000-1000-8000-00805f9b34fb"
 #define CHARACTERISTIC_UUID_TX "0000fff1-0000-1000-8000-00805f9b34fb"
 #define CHARACTERISTIC_UUID_RX "0000fff2-0000-1000-8000-00805f9b34fb"
 
@@ -55,6 +55,37 @@ static BLERemoteCharacteristic* pRxCharacteristic = nullptr;
 static bool deviceConnected = false;
 static bool doConnect = false;
 static String receivedData = "";
+static portMUX_TYPE rxMux = portMUX_INITIALIZER_UNLOCKED;
+static unsigned long lastScanStart = 0;
+static unsigned long lastConnectAttempt = 0;
+
+static void clearRxBuffer() {
+    portENTER_CRITICAL(&rxMux);
+    receivedData = "";
+    portEXIT_CRITICAL(&rxMux);
+}
+
+static bool hasPromptChar() {
+    portENTER_CRITICAL(&rxMux);
+    bool found = (receivedData.indexOf('>') != -1);
+    portEXIT_CRITICAL(&rxMux);
+    return found;
+}
+
+static String takeRxBuffer() {
+    portENTER_CRITICAL(&rxMux);
+    String copy = receivedData;
+    receivedData = "";
+    portEXIT_CRITICAL(&rxMux);
+    return copy;
+}
+
+static void startOBDScan() {
+    lastScanStart = millis();
+    BLEScan* pBLEScan = BLEDevice::getScan();
+    pBLEScan->stop();
+    pBLEScan->start(10, false);
+}
 
 // ===== Callbacks =====
 class MyAdvertisedDeviceCallbacks: public BLEAdvertisedDeviceCallbacks {
@@ -69,7 +100,9 @@ class MyAdvertisedDeviceCallbacks: public BLEAdvertisedDeviceCallbacks {
 };
 
 static void notifyCallback(BLERemoteCharacteristic* pBLERemoteCharacteristic, uint8_t* pData, size_t length, bool isNotify) {
-    for (int i = 0; i < length; i++) receivedData += (char)pData[i];
+    portENTER_CRITICAL(&rxMux);
+    for (size_t i = 0; i < length; i++) receivedData += (char)pData[i];
+    portEXIT_CRITICAL(&rxMux);
 }
 
 class MyClientCallback : public BLEClientCallbacks {
@@ -79,16 +112,17 @@ class MyClientCallback : public BLEClientCallbacks {
 
 // ===== Core OBD2 Functions =====
 bool connectToELM327() {
+    if (!elmDevice) return false;
     pClient = BLEDevice::createClient();
     pClient->setClientCallbacks(new MyClientCallback());
     if (!pClient->connect(elmDevice)) return false;
-    
+
     BLERemoteService* pRemoteService = pClient->getService(SERVICE_UUID);
     if (!pRemoteService) return false;
-    
+
     pTxCharacteristic = pRemoteService->getCharacteristic(CHARACTERISTIC_UUID_TX);
     pRxCharacteristic = pRemoteService->getCharacteristic(CHARACTERISTIC_UUID_RX);
-    
+
     if (pTxCharacteristic && pTxCharacteristic->canNotify()) {
         pTxCharacteristic->registerForNotify(notifyCallback);
     }
@@ -96,11 +130,13 @@ bool connectToELM327() {
 }
 
 void sendOBDCommand(String command) {
-    if (!deviceConnected) return;
-    receivedData = "";
+    if (!deviceConnected || !pRxCharacteristic) return;
+    clearRxBuffer();
     command += "\r";
     pRxCharacteristic->writeValue(command.c_str(), command.length());
 }
+
+unsigned long lastValidDataTime = 0;
 
 bool initializeELM327() {
     sendOBDCommand("ATZ");  delay(1200);
@@ -111,11 +147,10 @@ bool initializeELM327() {
     sendOBDCommand("ATAT2"); delay(150); // Aggressive adaptive timing
     sendOBDCommand("ATST20"); delay(150); // ~128ms max timeout ceiling (hex x 4)
     sendOBDCommand(OBD_PROTOCOL); delay(500); // ATSP6 (ISO 15765-4 CAN)
+    lastValidDataTime = millis();
     Serial.println("ELM327 Initialized");
     return true;
 }
-
-unsigned long lastValidDataTime = 0;
 
 static int hexPairVal(const String& s, int idx) {
     if (idx < 0 || idx + 1 >= (int)s.length()) return -1;
@@ -129,25 +164,25 @@ static int hexPairVal(const String& s, int idx) {
 void parseResponse(const char* pid) {
     (void)pid;
 
-    Serial.print("[OBD RX RAW] "); // for debugging
-    Serial.println(receivedData);
+    String frame = takeRxBuffer();
+    Serial.print("[OBD RX RAW] ");
+    Serial.println(frame);
 
-    receivedData.replace(" ", "");
-    receivedData.replace("\r", "");
-    receivedData.replace("\n", "");
-    receivedData.replace(">", "");
+    frame.replace(" ", "");
+    frame.replace("\r", "");
+    frame.replace("\n", "");
+    frame.replace(">", "");
 
-    int pos = receivedData.indexOf("41");
+    int pos = frame.indexOf("41");
     if (pos == -1) {
-        Serial.printf("[PARSE MISS] raw=%s\n", receivedData.c_str());
-        receivedData = "";
+        Serial.printf("[PARSE MISS] raw=%s\n", frame.c_str());
         return;
     }
 
     // Start right after "41" and read (PID, VALUE) byte pairs (4 hex chars each)
-    for (int i = pos + 2; i + 3 < (int)receivedData.length(); ) {
-        int respPid = hexPairVal(receivedData, i);
-        int val     = hexPairVal(receivedData, i + 2);
+    for (int i = pos + 2; i + 3 < (int)frame.length(); ) {
+        int respPid = hexPairVal(frame, i);
+        int val     = hexPairVal(frame, i + 2);
 
         if (respPid < 0 || val < 0) {
             i += 2;
@@ -174,7 +209,6 @@ void parseResponse(const char* pid) {
     }
 
     lastValidDataTime = millis();
-    receivedData = "";
 }
 
 float calculateBoost(float mapKpa, float baroKpa) {
@@ -187,34 +221,36 @@ enum State { SENDING, WAITING, PARSING };
 State currentState = SENDING;
 
 int currentPIDIndex = 0;
-const char* pids[] = {"0133", "010B", "012F"}; 
+const char* pids[] = {"0133", "010B", "012F"};
 unsigned long lastActionTime = 0;
-const unsigned long timeout = 400; 
+const unsigned long timeout = 400;
 
 struct UIUpdateData {
-    int neg_arc;      
-    int pos_arc;      
-    lv_color_t color; 
+    int neg_arc;
+    int pos_arc;
+    lv_color_t color;
     int secondary_arc;
     char fuel_text[8];
 
-    UIUpdateData(int n, int p, lv_color_t c, int s, const char* f, const char* g) 
-        : neg_arc(n), pos_arc(p), color(c), secondary_arc(s) { 
-        strncpy(fuel_text, f, sizeof(fuel_text)); 
-        strncpy(center_text, g, sizeof(fuel_text)); 
+    UIUpdateData(int n, int p, lv_color_t c, int s, const char* f, const char* g)
+        : neg_arc(n), pos_arc(p), color(c), secondary_arc(s) {
+        strncpy(fuel_text, f, sizeof(fuel_text) - 1);
+        fuel_text[sizeof(fuel_text) - 1] = '\0';
+        strncpy(center_text, g, sizeof(center_text) - 1);
+        center_text[sizeof(center_text) - 1] = '\0';
     }
 };
 
-static int32_t neg_seg_to_arc(int32_t seg) { //important 
+static int32_t neg_seg_to_arc(int32_t seg) {
     seg = constrain(seg, 0, 3);
     if (seg == 3) return 100;
-    return (int32_t)round(seg * 33.33f); // 0, 33, 67, 100
+    return (int32_t)round(seg * 33.33f);
 }
 
-static int32_t pos_seg_to_arc(int32_t seg) { //important
+static int32_t pos_seg_to_arc(int32_t seg) {
     seg = constrain(seg, 0, 15);
     if (seg == 15) return 100;
-    return (int32_t)round(seg * 6.67f);  // 0, 7, 13, 20 ... 100
+    return (int32_t)round(seg * 6.67f);
 }
 
 static int32_t arc_to_neg_seg(int32_t arc_val) {
@@ -225,20 +261,17 @@ static int32_t arc_to_pos_seg(int32_t arc_val) {
     return constrain((int32_t)round((constrain(arc_val, 0, 100) / 100.0f) * 15.0f), 0, 15);
 }
 
-
-// Track last applied UI state for secondary gauge & label
 static int32_t applied_secondary_arc = -1;
 static uint32_t applied_secondary_color = 0xFFFFFFFF;
 static char applied_fuel_text[8] = "";
 
-// Placeholders for secondary gauge color thresholds
-#define FUEL_COLOR_WHITE    lv_color_hex(0xD9D9D9) //  > 25% && < 100%
-#define FUEL_COLOR_YELLOW   lv_color_hex(0xFFAE00) //  16% to 25%
-#define FUEL_COLOR_RED      lv_color_hex(0xFF0000) //  <= 15%
-#define FUEL_COLOR_GREEN    lv_color_hex(0x05A501) // fuel = 100%
+#define FUEL_COLOR_WHITE    lv_color_hex(0xD9D9D9)
+#define FUEL_COLOR_YELLOW   lv_color_hex(0xFFAE00)
+#define FUEL_COLOR_RED      lv_color_hex(0xFF0000)
+#define FUEL_COLOR_GREEN    lv_color_hex(0x05A501)
 
 static lv_color_t get_secondary_gauge_color(int fuel_pct) {
-    if (fuel_pct == 100){
+    if (fuel_pct == 100) {
         return FUEL_COLOR_GREEN;
     } else if (fuel_pct > 25 && fuel_pct < 100) {
         return FUEL_COLOR_WHITE;
@@ -253,7 +286,7 @@ void handleOBDStateMachine() {
     if (millis() - lastValidDataTime > 5000) {
         currentState = SENDING;
         currentPIDIndex = 0;
-        receivedData = "";
+        clearRxBuffer();
         lastValidDataTime = millis();
         return;
     }
@@ -266,7 +299,7 @@ void handleOBDStateMachine() {
             break;
 
         case WAITING:
-            if (receivedData.indexOf('>') != -1 || (millis() - lastActionTime > timeout)) {
+            if (hasPromptChar() || (millis() - lastActionTime > timeout)) {
                 currentState = PARSING;
             }
             break;
@@ -278,7 +311,10 @@ void handleOBDStateMachine() {
             int pos_arc = 0;
 
             if (map_ready && baro_ready) {
-                float boost = calculateBoost(manifold_abs_pressure, baro_pressure);
+                boost = calculateBoost(manifold_abs_pressure, baro_pressure);
+                last_main_color = (boost > 8.0f) ? lv_color_hex(0xFF0000) :
+                                  (boost > 3.0f) ? lv_color_hex(0xFF8800) :
+                                                   lv_color_hex(0xD9D9D9);
 
                 if (boost < 0) {
                     float vacuum_val = abs(constrain(boost, -10.0, 0.0));
@@ -335,6 +371,7 @@ void handleOBDStateMachine() {
         }
     }
 }
+
 void setup_gauge_styles() {
     lv_style_init(&style_grey);
     lv_style_set_arc_color(&style_grey, lv_color_hex(0xD9D9D9));
@@ -356,44 +393,35 @@ static void arc_anim_set_value(void * var, int32_t v) {
 
 void start_gauge_sweep() {
     if (!ui_Main_Gauge || !ui_Main_Gauge_Negative) return;
-        lv_arc_set_value(ui_Main_Gauge_Negative, neg_seg_to_arc(0));
-        lv_arc_set_value(ui_Main_Gauge, pos_seg_to_arc(0));
-        lv_obj_invalidate(ui_Main_Gauge);
-        lv_obj_invalidate(ui_Main_Gauge_Negative);
-        lv_obj_invalidate(ui_Center_Label);
-        lv_obj_invalidate(ui_Main_Gauge_Negative);
-        lv_timer_handler();
+    lv_arc_set_value(ui_Main_Gauge_Negative, neg_seg_to_arc(0));
+    lv_arc_set_value(ui_Main_Gauge, pos_seg_to_arc(0));
+    lv_obj_invalidate(ui_Main_Gauge);
+    lv_obj_invalidate(ui_Main_Gauge_Negative);
+    lv_obj_invalidate(ui_Center_Label);
+    lv_timer_handler();
 
-    // 1. Negative gauge up (0 -> 3 segments)
     for (int seg = 0; seg <= 3; seg++) {
         lv_arc_set_value(ui_Main_Gauge_Negative, neg_seg_to_arc(seg));
         lv_obj_invalidate(ui_Main_Gauge_Negative);
         lv_timer_handler();
-        //delay(25);
     }
 
-    // 2. Main positive gauge up (0 -> 15 segments)
     for (int seg = 0; seg <= 15; seg++) {
         lv_arc_set_value(ui_Main_Gauge, pos_seg_to_arc(seg));
         lv_obj_invalidate(ui_Main_Gauge);
         lv_timer_handler();
-        //delay(25);
     }
 
-    // 3. Main positive gauge down (15 -> 0 segments)
     for (int seg = 15; seg >= 0; seg--) {
         lv_arc_set_value(ui_Main_Gauge, pos_seg_to_arc(seg));
         lv_obj_invalidate(ui_Main_Gauge);
         lv_timer_handler();
-        //delay(25);
     }
 
-    // 4. Negative gauge down (3 -> 0 segments)
     for (int seg = 3; seg >= 0; seg--) {
         lv_arc_set_value(ui_Main_Gauge_Negative, neg_seg_to_arc(seg));
         lv_obj_invalidate(ui_Main_Gauge_Negative);
         lv_timer_handler();
-        //delay(25);
     }
 }
 
@@ -402,23 +430,32 @@ void setup() {
     trgb.init();
     ui_init();
     setup_gauge_styles();
-    delay(500); 
+    delay(500);
     Serial.println("UI Initialized, starting BLE...");
 
     BLEDevice::init("ESP32_OBD_Reader");
     BLEScan* pBLEScan = BLEDevice::getScan();
     pBLEScan->setAdvertisedDeviceCallbacks(new MyAdvertisedDeviceCallbacks());
     pBLEScan->setActiveScan(true);
-    pBLEScan->start(10, false);
+    startOBDScan();
 }
 
 void loop() {
-    if (doConnect) {
+    if (doConnect && (millis() - lastConnectAttempt > 1000)) {
+        lastConnectAttempt = millis();
         if (connectToELM327() && initializeELM327()) {
             doConnect = false;
             start_gauge_sweep();
+        } else {
+            doConnect = false;
+            delete elmDevice;
+            elmDevice = nullptr;
+            startOBDScan();
         }
-    } else if (elmDevice == nullptr) {
+    } else if (!deviceConnected && elmDevice == nullptr) {
+        if (millis() - lastScanStart > 10500) {
+            startOBDScan();
+        }
         lv_label_set_text(ui_Center_Label, "N/A");
         lv_label_set_text(ui_Secondary_Label, "0%");
         lv_arc_set_value(ui_Main_Gauge, 0);
@@ -430,9 +467,7 @@ void loop() {
         lv_label_set_text(ui_Center_Label, "");
         handleOBDStateMachine();
     }
-    
-   
+
     lv_timer_handler();
-    
-    delay(5); // Small delay to let FreeRTOS context-switch cleanly
+    delay(5);
 }
