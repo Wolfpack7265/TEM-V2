@@ -17,7 +17,9 @@ const char* batchPid = "010B332F"; // Batch PID for manifold absolute pressure (
 int max_main_value = 12;
 int min_main_value = -10;
 int segments = 15;
-int increment_per_segment = max_main_value/segments;
+float increment_per_segment = max_main_value/segments;
+float main_gauge_yellow = 9 * increment_per_segment;
+float main_gauge_red = 12 * increment_per_segment;
 
 bool map_ready = false;
 bool baro_ready = false;
@@ -262,23 +264,41 @@ static int32_t arc_to_pos_seg(int32_t arc_val) {
 }
 
 static int32_t applied_secondary_arc = -1;
-static uint32_t applied_secondary_color = 0xFFFFFFFF;
 static char applied_fuel_text[8] = "";
 
-#define FUEL_COLOR_WHITE    lv_color_hex(0xD9D9D9)
-#define FUEL_COLOR_YELLOW   lv_color_hex(0xFFAE00)
-#define FUEL_COLOR_RED      lv_color_hex(0xFF0000)
-#define FUEL_COLOR_GREEN    lv_color_hex(0x05A501)
+#define COLOR_WHITE    lv_color_hex(0xD9D9D9)
+#define COLOR_YELLOW   lv_color_hex(0xFFAE00)
+#define COLOR_RED      lv_color_hex(0xFF0000)
+#define COLOR_GREEN    lv_color_hex(0x05A501)
 
+static uint32_t applied_secondary_color = 0xFFFFFFFF;
+static uint32_t applied_main_color = 0xFFFFFFFF;
+
+static lv_color_t get_main_gauge_color(float boost_psi) {
+    if (boost_psi > main_gauge_red) {
+        return COLOR_RED;
+    } else if (boost_psi > main_gauge_yellow) {
+        return COLOR_YELLOW;
+    } else {
+        return COLOR_WHITE;
+    }
+}
 static lv_color_t get_secondary_gauge_color(int fuel_pct) {
     if (fuel_pct == 100) {
-        return FUEL_COLOR_GREEN;
+        return COLOR_GREEN;
     } else if (fuel_pct > 25 && fuel_pct < 100) {
-        return FUEL_COLOR_WHITE;
+        return COLOR_WHITE;
     } else if (fuel_pct > 15) {
-        return FUEL_COLOR_YELLOW;
+        return COLOR_YELLOW;
     } else {
-        return FUEL_COLOR_RED;
+        return COLOR_RED;
+    }
+}
+
+static inline void set_arc_color_if_changed(lv_obj_t* obj, lv_color_t color, uint32_t& applied) {
+    if (color.full != applied) {
+        applied = color.full;
+        lv_obj_set_style_arc_color(obj, color, LV_PART_INDICATOR | LV_STATE_DEFAULT);
     }
 }
 
@@ -312,9 +332,7 @@ void handleOBDStateMachine() {
 
             if (map_ready && baro_ready) {
                 boost = calculateBoost(manifold_abs_pressure, baro_pressure);
-                last_main_color = (boost > 8.0f) ? lv_color_hex(0xFF0000) :
-                                  (boost > 3.0f) ? lv_color_hex(0xFF8800) :
-                                                   lv_color_hex(0xD9D9D9);
+                last_main_color = get_main_gauge_color(boost);
 
                 if (boost < 0) {
                     float vacuum_val = abs(constrain(boost, -10.0, 0.0));
@@ -324,9 +342,9 @@ void handleOBDStateMachine() {
                     pos_arc = 0;
                 } else {
                     neg_arc = 100;
-                    float segment_index = (constrain(boost, 0.0, 12.0) / 12.0) * 15.0;
-                    int snapped_segment = round(segment_index);
-                    pos_arc = (int)(snapped_segment * 6.67);
+                    float segment_index = (constrain(boost, 0.0f, (float)max_main_value) / (float)max_main_value) * (float)segments;
+                    int snapped_segment = (int)roundf(segment_index);
+                    pos_arc = (int)(snapped_segment * (100.0f / (float)segments));
                 }
             }
 
@@ -340,20 +358,14 @@ void handleOBDStateMachine() {
                 }
 
                 if (ui_Main_Gauge) {
-                    lv_obj_set_style_arc_color(ui_Main_Gauge, d->color, LV_PART_INDICATOR | LV_STATE_DEFAULT);
+                    set_arc_color_if_changed(ui_Main_Gauge, d->color, applied_main_color);
                     lv_arc_set_value(ui_Main_Gauge, d->pos_arc);
                     lv_obj_invalidate(ui_Main_Gauge);
                 }
 
                 if (ui_Secondary_Gauge && d->secondary_arc != applied_secondary_arc) {
                     applied_secondary_arc = d->secondary_arc;
-
-                    lv_color_t next_color = get_secondary_gauge_color(d->secondary_arc);
-                    if (next_color.full != applied_secondary_color) {
-                        applied_secondary_color = next_color.full;
-                        lv_obj_set_style_arc_color(ui_Secondary_Gauge, next_color, LV_PART_INDICATOR | LV_STATE_DEFAULT);
-                    }
-
+                    set_arc_color_if_changed(ui_Secondary_Gauge, get_secondary_gauge_color(d->secondary_arc), applied_secondary_color);
                     lv_arc_set_value(ui_Secondary_Gauge, d->secondary_arc);
                     lv_obj_invalidate(ui_Secondary_Gauge);
                 }
