@@ -233,6 +233,7 @@ struct UIUpdateData {
     lv_color_t color;
     int secondary_arc;
     char fuel_text[8];
+    char center_text[12];
 
     UIUpdateData(int n, int p, lv_color_t c, int s, const char* f, const char* g)
         : neg_arc(n), pos_arc(p), color(c), secondary_arc(s) {
@@ -333,6 +334,7 @@ void handleOBDStateMachine() {
             if (map_ready && baro_ready) {
                 boost = calculateBoost(manifold_abs_pressure, baro_pressure);
                 last_main_color = get_main_gauge_color(boost);
+                snprintf(center_text, sizeof(center_text), "%.2f", boost);
 
                 if (boost < 0) {
                     float vacuum_val = abs(constrain(boost, -10.0, 0.0));
@@ -368,6 +370,11 @@ void handleOBDStateMachine() {
                     set_arc_color_if_changed(ui_Secondary_Gauge, get_secondary_gauge_color(d->secondary_arc), applied_secondary_color);
                     lv_arc_set_value(ui_Secondary_Gauge, d->secondary_arc);
                     lv_obj_invalidate(ui_Secondary_Gauge);
+                }
+
+                if (ui_Center_Label) {
+                    lv_label_set_text(ui_Center_Label, d->center_text);
+                    lv_obj_invalidate(ui_Center_Label);
                 }
 
                 if (ui_Secondary_Label) {
@@ -476,7 +483,7 @@ void loop() {
     }
 
     if (deviceConnected) {
-        lv_label_set_text(ui_Center_Label, "");
+        //lv_label_set_text(ui_Center_Label, "");
         handleOBDStateMachine();
     }
 
