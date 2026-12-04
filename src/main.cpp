@@ -17,9 +17,9 @@ const char* batchPid = "010B332F"; // Batch PID for manifold absolute pressure (
 int max_main_value = 12;
 int min_main_value = -10;
 int segments = 15;
-float increment_per_segment = max_main_value/segments;
-float main_gauge_yellow = 9 * increment_per_segment;
-float main_gauge_red = 12 * increment_per_segment;
+float increment_per_segment = (float)max_main_value/ (float)segments;
+float main_gauge_yellow = 9.0f * increment_per_segment;
+float main_gauge_red = 12.0f * increment_per_segment;
 
 bool map_ready = false;
 bool baro_ready = false;
