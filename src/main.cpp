@@ -272,7 +272,7 @@ static char applied_fuel_text[8] = "";
 #define COLOR_RED      lv_color_hex(0xFF0000)
 #define COLOR_GREEN    lv_color_hex(0x05A501)
 
-static uint32_t applied_secondary_color = 0xFFFFFFFF;
+static uint32_t applied_secondary_color = 0xFFFFFFFF; //default white to trigger first color update
 static uint32_t applied_main_color = 0xFFFFFFFF;
 
 static lv_color_t get_main_gauge_color(float boost_psi) {
