@@ -14,12 +14,13 @@ float baro_pressure, manifold_abs_pressure, fuelLevel, boost;
 
 const char* batchPid = "010B332F"; // Batch PID for manifold absolute pressure (010B), baro pressure (0133) and fuel level (012F)
 
-int max_main_value = 12;
-int min_main_value = -10;
+float max_main_value = 12.0f;
+float min_main_value = -15.0f;
 int segments = 15;
-float increment_per_segment = (float)max_main_value/ (float)segments;
+float increment_per_segment = max_main_value / (float)segments;
 float main_gauge_yellow = 9.0f * increment_per_segment;
 float main_gauge_red = 12.0f * increment_per_segment;
+
 
 bool map_ready = false;
 bool baro_ready = false;
@@ -336,15 +337,22 @@ void handleOBDStateMachine() {
                 last_main_color = get_main_gauge_color(boost);
                 snprintf(center_text, sizeof(center_text), "%.2f", boost);
 
-                if (boost < 0) {
-                    float vacuum_val = abs(constrain(boost, -10.0, 0.0));
-                    float segment_index = ((10.0 - vacuum_val) / 10.0) * 3.0;
-                    int snapped_segment = round(segment_index);
-                    neg_arc = (int)(snapped_segment * 33.33);
+                if (boost < 0.0f) {
+                    float min_vac = fabsf(min_main_value);
+                    float vacuum_val = fabsf(constrain(boost, min_main_value, 0.0f));
+                    float segment_index = 0.0f;
+                    if (min_vac > 0.0f) {
+                        segment_index = ((min_vac - vacuum_val) / min_vac) * 3.0f;
+                    }
+                    int snapped_segment = (int)roundf(segment_index);
+                    neg_arc = (int)(snapped_segment * 33.33f);
                     pos_arc = 0;
                 } else {
                     neg_arc = 100;
-                    float segment_index = (constrain(boost, 0.0f, (float)max_main_value) / (float)max_main_value) * (float)segments;
+                    float segment_index = 0.0f;
+                    if (max_main_value > 0.0f) {
+                        segment_index = (constrain(boost, 0.0f, max_main_value) / max_main_value) * (float)segments;
+                    }
                     int snapped_segment = (int)roundf(segment_index);
                     pos_arc = (int)(snapped_segment * (100.0f / (float)segments));
                 }
