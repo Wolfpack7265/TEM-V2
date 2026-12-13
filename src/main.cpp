@@ -147,7 +147,7 @@ bool initializeELM327() {
     sendOBDCommand("ATS0"); delay(150); // Spaces off for smaller BLE payloads
     sendOBDCommand("ATL0"); delay(150); // Linefeeds off
     sendOBDCommand("ATH0"); delay(150); // Headers off
-    sendOBDCommand("ATAT2"); delay(150); // Aggressive adaptive timing
+    sendOBDCommand("ATAT2"); delay(150); // adaptive timing
     sendOBDCommand("ATST20"); delay(150); // ~128ms max timeout ceiling (hex x 4)
     sendOBDCommand(OBD_PROTOCOL); delay(500); // ATSP6 (ISO 15765-4 CAN)
     lastValidDataTime = millis();
@@ -232,11 +232,12 @@ struct UIUpdateData {
     int neg_arc;
     int pos_arc;
     lv_color_t color;
+    lv_color_t neg_color;
     int secondary_arc;
     char fuel_text[8];
     char center_text[12];
 
-    UIUpdateData(int n, int p, lv_color_t c, int s, const char* f, const char* g)
+    UIUpdateData(int n, int p, lv_color_t c, lv_color_t nc, int s, const char* f, const char* g)
         : neg_arc(n), pos_arc(p), color(c), secondary_arc(s) {
         strncpy(fuel_text, f, sizeof(fuel_text) - 1);
         fuel_text[sizeof(fuel_text) - 1] = '\0';
@@ -275,6 +276,7 @@ static char applied_fuel_text[8] = "";
 
 static uint32_t applied_secondary_color = 0xFFFFFFFF; //default white to trigger first color update
 static uint32_t applied_main_color = 0xFFFFFFFF;
+static uint32_t applied_main_neg_color = 0xFFFFFFFF;
 
 static lv_color_t get_main_gauge_color(float boost_psi) {
     if (boost_psi > main_gauge_red) {
@@ -331,10 +333,12 @@ void handleOBDStateMachine() {
 
             int neg_arc = 0;
             int pos_arc = 0;
+            lv_color_t neg_color = COLOR_WHITE;
 
             if (map_ready && baro_ready) {
                 boost = calculateBoost(manifold_abs_pressure, baro_pressure);
                 last_main_color = get_main_gauge_color(boost);
+                neg_color = (boost > 0.0f) ? last_main_color : COLOR_WHITE;
                 snprintf(center_text, sizeof(center_text), "%.2f", boost);
 
                 if (boost < 0.0f) {
@@ -358,11 +362,12 @@ void handleOBDStateMachine() {
                 }
             }
 
-            UIUpdateData* data = new UIUpdateData(neg_arc, pos_arc, last_main_color, last_secondary_arc, last_fuel_text, center_text);
+            UIUpdateData* data = new UIUpdateData(neg_arc, pos_arc, last_main_color, neg_color, last_secondary_arc, last_fuel_text, center_text);
 
             lv_async_call([](void* arg) {
                 UIUpdateData* d = (UIUpdateData*)arg;
                 if (ui_Main_Gauge_Negative) {
+                    set_arc_color_if_changed(ui_Main_Gauge_Negative, d->neg_color, applied_main_neg_color);
                     lv_arc_set_value(ui_Main_Gauge_Negative, d->neg_arc);
                     lv_obj_invalidate(ui_Main_Gauge_Negative);
                 }
