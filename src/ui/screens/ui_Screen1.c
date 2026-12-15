@@ -181,7 +181,7 @@ void ui_Screen1_screen_init(void)
     lv_obj_set_x(ui_Negative_Label, -105);
     lv_obj_set_y(ui_Negative_Label, 110);
     lv_obj_set_align(ui_Negative_Label, LV_ALIGN_CENTER);
-    lv_label_set_text(ui_Negative_Label, "-10 ");
+    lv_label_set_text(ui_Negative_Label, "-15");
     lv_obj_set_style_text_font(ui_Negative_Label, &lv_font_montserrat_20, LV_PART_MAIN | LV_STATE_DEFAULT);
 
     ui_Zero_Label = lv_label_create(ui_Screen1);
