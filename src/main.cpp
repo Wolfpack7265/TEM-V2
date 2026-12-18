@@ -313,6 +313,8 @@ void handleOBDStateMachine() {
         currentState = SENDING;
         currentPIDIndex = 0;
         clearRxBuffer();
+        applied_main_color = 0xFFFFFFFF;
+        applied_main_neg_color = 0xFFFFFFFF; // resets colors to run color matching again
         lastValidDataTime = millis();
         return;
     }
@@ -495,6 +497,8 @@ void loop() {
         lv_arc_set_value(ui_Main_Gauge, 0);
         lv_arc_set_value(ui_Main_Gauge_Negative, 0);
         lv_arc_set_value(ui_Secondary_Gauge, 0);
+        applied_main_color = 0xFFFFFFFF;
+        applied_main_neg_color = 0xFFFFFFFF;
     }
 
     if (deviceConnected) {
