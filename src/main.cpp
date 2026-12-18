@@ -238,7 +238,7 @@ struct UIUpdateData {
     char center_text[12];
 
     UIUpdateData(int n, int p, lv_color_t c, lv_color_t nc, int s, const char* f, const char* g)
-        : neg_arc(n), pos_arc(p), color(c), secondary_arc(s) {
+        : neg_arc(n), pos_arc(p), color(c), neg_color(nc), secondary_arc(s) {
         strncpy(fuel_text, f, sizeof(fuel_text) - 1);
         fuel_text[sizeof(fuel_text) - 1] = '\0';
         strncpy(center_text, g, sizeof(center_text) - 1);
@@ -269,10 +269,11 @@ static int32_t arc_to_pos_seg(int32_t arc_val) {
 static int32_t applied_secondary_arc = -1;
 static char applied_fuel_text[8] = "";
 
-#define COLOR_WHITE    lv_color_hex(0xD9D9D9)
-#define COLOR_YELLOW   lv_color_hex(0xFFAE00)
-#define COLOR_RED      lv_color_hex(0xFF0000)
-#define COLOR_GREEN    lv_color_hex(0x05A501)
+#define COLOR_WHITE     lv_color_hex(0xD9D9D9)
+#define COLOR_YELLOW    lv_color_hex(0xFFAE00)
+#define COLOR_RED       lv_color_hex(0xFF0000)
+#define COLOR_GREEN     lv_color_hex(0x05A501)
+#define COLOR_GREY      lv_color_hex(0x374a80)
 
 static uint32_t applied_secondary_color = 0xFFFFFFFF; //default white to trigger first color update
 static uint32_t applied_main_color = 0xFFFFFFFF;
@@ -300,8 +301,9 @@ static lv_color_t get_secondary_gauge_color(int fuel_pct) {
 }
 
 static inline void set_arc_color_if_changed(lv_obj_t* obj, lv_color_t color, uint32_t& applied) {
-    if (color.full != applied) {
-        applied = color.full;
+    uint32_t c32 = lv_color_to32(color);
+    if (c32 != applied) {
+        applied = c32;
         lv_obj_set_style_arc_color(obj, color, LV_PART_INDICATOR | LV_STATE_DEFAULT);
     }
 }
@@ -333,12 +335,12 @@ void handleOBDStateMachine() {
 
             int neg_arc = 0;
             int pos_arc = 0;
-            lv_color_t neg_color = COLOR_WHITE;
+            lv_color_t neg_color = COLOR_GREY;
 
             if (map_ready && baro_ready) {
                 boost = calculateBoost(manifold_abs_pressure, baro_pressure);
                 last_main_color = get_main_gauge_color(boost);
-                neg_color = (boost > 0.0f) ? last_main_color : COLOR_WHITE;
+                neg_color = (boost > 0.0f) ? last_main_color : COLOR_GREY;
                 snprintf(center_text, sizeof(center_text), "%.2f", boost);
 
                 if (boost < 0.0f) {
